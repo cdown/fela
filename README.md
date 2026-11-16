@@ -9,8 +9,13 @@ quickly, including on slow disks and network paths.
 ## Usage
 
     % fela ~/photos
+    % fela --max-depth 1 ~/photos
     % fela -f DSC01234.ARW
     % find . -name '*.jpg' | fela -i -o
+
+Directory arguments are searched recursively. `--max-depth 1` limits the search
+to images directly inside each directory. `--max-depth 0` opens only the files
+given as input.
 
 ## Keys
 

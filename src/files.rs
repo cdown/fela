@@ -25,52 +25,67 @@ fn has_image_ext(path: &Path) -> bool {
         .is_some_and(|ext| IMAGE_EXTS.iter().any(|e| ext.eq_ignore_ascii_case(e)))
 }
 
-fn is_file_arg(arg: &Path) -> bool {
-    has_image_ext(arg) || !arg.is_dir()
-}
+fn list_dir(dir: &Path, max_depth: usize) -> Vec<PathBuf> {
+    if max_depth == 0 {
+        return Vec::new();
+    }
 
-fn list_dir(dir: &Path) -> Vec<PathBuf> {
-    let readable = if dir.as_os_str().is_empty() {
-        Path::new(".")
-    } else {
-        dir
-    };
-    let entries = match std::fs::read_dir(readable) {
-        Ok(entries) => entries,
-        Err(err) => {
-            eprintln!("failed to list {}: {err}", dir.display());
-            return Vec::new();
+    let mut pending = vec![(dir.to_path_buf(), max_depth)];
+    let mut paths = Vec::new();
+    while let Some((dir, depth_left)) = pending.pop() {
+        let readable = if dir.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            &dir
+        };
+        let entries = match std::fs::read_dir(readable) {
+            Ok(entries) => entries,
+            Err(err) => {
+                eprintln!("failed to list {}: {err}", dir.display());
+                continue;
+            }
+        };
+        for entry in entries.filter_map(Result::ok) {
+            let Ok(ty) = entry.file_type() else {
+                continue;
+            };
+            // Keep paths relative to the argument even when read_dir needed ".".
+            let path = dir.join(entry.file_name());
+            if ty.is_dir() {
+                if depth_left > 1 {
+                    pending.push((path, depth_left - 1));
+                }
+            } else if has_image_ext(&path) && (ty.is_file() || ty.is_symlink() && path.is_file()) {
+                paths.push(path);
+            }
         }
-    };
-
-    // DirEntry::path() would be the obvious choice, but we want paths relative to what the user
-    // gave us, not to the "." we substituted above.
-    let mut paths: Vec<_> = entries
-        .filter_map(Result::ok)
-        .map(|entry| dir.join(entry.file_name()))
-        .filter(|path| has_image_ext(path))
-        .collect();
+    }
     paths.sort_unstable();
     paths
 }
 
-pub fn expand_args(args: &[PathBuf]) -> Vec<PathBuf> {
+pub fn expand_args(args: &[PathBuf], max_depth: Option<usize>) -> Vec<PathBuf> {
+    let max_depth = max_depth.unwrap_or(usize::MAX);
     if let [file] = args {
-        if is_file_arg(file) {
-            let mut paths = list_dir(file.parent().unwrap_or(Path::new("")));
-            if !paths.contains(file) {
-                paths.push(file.clone());
-                paths.sort_unstable();
-            }
-            return paths;
+        if file.is_dir() {
+            return list_dir(file, max_depth);
         }
+        if max_depth == 0 {
+            return vec![file.clone()];
+        }
+        let mut paths = list_dir(file.parent().unwrap_or(Path::new("")), 1);
+        if !paths.contains(file) {
+            paths.push(file.clone());
+            paths.sort_unstable();
+        }
+        return paths;
     }
     args.iter()
         .flat_map(|arg| {
-            if is_file_arg(arg) {
-                vec![arg.clone()]
+            if arg.is_dir() {
+                list_dir(arg, max_depth)
             } else {
-                list_dir(arg)
+                vec![arg.clone()]
             }
         })
         .collect()
@@ -80,7 +95,7 @@ impl FileList {
     pub fn new(args: &[PathBuf]) -> Self {
         let list = args
             .first()
-            .filter(|arg| has_image_ext(arg))
+            .filter(|arg| has_image_ext(arg) && !arg.is_dir())
             .map(|arg| vec![arg.clone()])
             .unwrap_or_default();
         Self {
@@ -230,18 +245,59 @@ mod tests {
     }
 
     #[test]
-    fn test_expand_args_lone_file_stands_for_its_directory() {
+    fn test_expand_args() {
         let dir = std::env::temp_dir().join(format!("fela-test-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        for name in ["b.jpg", "a.png", "c.ARW", "notes.txt", "clip.mp4"] {
+        let album = dir.join("album.jpg");
+        std::fs::create_dir_all(album.join("more")).unwrap();
+        for name in [
+            "b.jpg",
+            "a.png",
+            "c.ARW",
+            "notes.txt",
+            "album.jpg/clip.mp4",
+            "album.jpg/d.ARW",
+            "album.jpg/more/e.jpeg",
+        ] {
             std::fs::write(dir.join(name), b"").unwrap();
         }
-        let images = [dir.join("a.png"), dir.join("b.jpg"), dir.join("c.ARW")];
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&dir, album.join("loop")).unwrap();
 
-        assert_eq!(expand_args(&[dir.join("b.jpg")]), images);
-        assert_eq!(expand_args(std::slice::from_ref(&dir)), images);
+        let images = [dir.join("a.png"), dir.join("b.jpg"), dir.join("c.ARW")];
+        let tree = std::slice::from_ref(&dir);
+
+        assert_eq!(expand_args(&[dir.join("b.jpg")], None), images);
+        assert_eq!(
+            expand_args(&[dir.join("b.jpg")], Some(0)),
+            [dir.join("b.jpg")]
+        );
+        assert!(expand_args(tree, Some(0)).is_empty());
+        assert_eq!(expand_args(tree, Some(1)), images);
+        assert_eq!(
+            expand_args(tree, Some(2)),
+            [
+                dir.join("a.png"),
+                album.join("d.ARW"),
+                dir.join("b.jpg"),
+                dir.join("c.ARW")
+            ]
+        );
+        assert_eq!(
+            expand_args(tree, None),
+            [
+                dir.join("a.png"),
+                album.join("d.ARW"),
+                album.join("more/e.jpeg"),
+                dir.join("b.jpg"),
+                dir.join("c.ARW"),
+            ]
+        );
+        assert_eq!(
+            expand_args(std::slice::from_ref(&album), None),
+            [album.join("d.ARW"), album.join("more/e.jpeg")]
+        );
         let several = [dir.join("c.ARW"), dir.join("a.png")];
-        assert_eq!(expand_args(&several), several);
+        assert_eq!(expand_args(&several, None), several);
 
         std::fs::remove_dir_all(&dir).unwrap();
     }

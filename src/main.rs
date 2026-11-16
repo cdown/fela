@@ -59,6 +59,13 @@ struct Args {
     stdin: bool,
 
     #[arg(
+        long,
+        value_name = "LEVELS",
+        help = "Limit how many levels below each directory to search"
+    )]
+    max_depth: Option<usize>,
+
+    #[arg(
         short = 'o',
         long,
         help = "Print the marked files on exit, one per line"
@@ -934,11 +941,16 @@ impl ApplicationHandler<ViewerEvent> for Viewer {
 
 /// On slow storage listing a large directory would compete with reading the first image, so it
 /// waits until `gate` says that is done.
-fn spawn_lister(args: Vec<PathBuf>, gate: Receiver<()>, proxy: EventLoopProxy<ViewerEvent>) {
+fn spawn_lister(
+    paths: Vec<PathBuf>,
+    max_depth: Option<usize>,
+    gate: Receiver<()>,
+    proxy: EventLoopProxy<ViewerEvent>,
+) {
     std::thread::spawn(move || {
         let _ = gate.recv();
         // Only fails if the event loop has gone away, in which case nobody wants the list anyway
-        let _ = proxy.send_event(ViewerEvent::Listed(files::expand_args(&args)));
+        let _ = proxy.send_event(ViewerEvent::Listed(files::expand_args(&paths, max_depth)));
     });
 }
 
@@ -967,7 +979,7 @@ fn main() -> Result<()> {
     let files = files::FileList::new(&paths);
     let (gate_tx, gate_rx) = mpsc::channel();
     let gate_tx = files.current().is_some().then_some(gate_tx);
-    spawn_lister(paths, gate_rx, el.create_proxy());
+    spawn_lister(paths, args.max_depth, gate_rx, el.create_proxy());
 
     let mut app = Viewer {
         cache: cache::ImageCache::new(cfg.cache_mb),
