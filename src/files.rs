@@ -136,6 +136,9 @@ impl FileList {
     }
 
     pub fn position(&self, hint: usize, path: &Path) -> Option<usize> {
+        if self.current().is_some_and(|p| p == path) {
+            return Some(self.cur);
+        }
         if self.get(hint).is_some_and(|p| p == path) {
             return Some(hint);
         }
@@ -385,5 +388,12 @@ mod tests {
         files.set_list(list.iter().map(PathBuf::from).collect());
         assert_eq!(files.index(), 2);
         assert_eq!(files.len(), 4);
+    }
+
+    #[test]
+    fn test_position_prefers_current_duplicate() {
+        let files = files(&["a", "b", "a"], 2);
+        assert_eq!(files.position(0, Path::new("a")), Some(2));
+        assert_eq!(files.position(0, Path::new("b")), Some(1));
     }
 }
