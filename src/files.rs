@@ -9,7 +9,7 @@ pub struct FileList {
     marked: HashSet<PathBuf>,
     pub is_listing: bool,
     pending_go_to: Option<usize>,
-    pending_step: isize,
+    pending_steps: Vec<isize>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -104,7 +104,7 @@ impl FileList {
             marked: HashSet::new(),
             is_listing: true,
             pending_go_to: None,
-            pending_step: 0,
+            pending_steps: Vec::new(),
         }
     }
 
@@ -118,8 +118,9 @@ impl FileList {
         if let Some(idx) = self.pending_go_to.take() {
             self.go_to(idx);
         }
-        let pending_step = std::mem::take(&mut self.pending_step);
-        self.step(pending_step);
+        for step in std::mem::take(&mut self.pending_steps) {
+            self.step(step);
+        }
     }
 
     pub fn len(&self) -> usize {
@@ -148,7 +149,7 @@ impl FileList {
     pub fn go_to(&mut self, idx: usize) -> Navigation {
         if self.is_listing {
             self.pending_go_to = Some(idx);
-            self.pending_step = 0;
+            self.pending_steps.clear();
             return Navigation::Deferred;
         }
         let idx = idx.min(self.list.len().saturating_sub(1));
@@ -161,7 +162,7 @@ impl FileList {
 
     pub fn step(&mut self, delta: isize) -> Navigation {
         if self.is_listing {
-            self.pending_step = self.pending_step.saturating_add(delta);
+            self.pending_steps.push(delta);
             return Navigation::Deferred;
         }
         self.go_to(self.cur.saturating_add_signed(delta))
@@ -354,14 +355,14 @@ mod tests {
     }
 
     #[test]
-    fn test_steps_while_listing_apply_afterwards() {
+    fn test_steps_while_listing_clamp_each_step() {
         let mut files = FileList::new(&[PathBuf::from("b.jpg")]);
-        assert_eq!(files.step(3), Navigation::Deferred);
-        assert_eq!(files.step(-1), Navigation::Deferred);
+        assert_eq!(files.step(-2), Navigation::Deferred);
+        assert_eq!(files.step(1), Navigation::Deferred);
         assert_eq!(files.current(), Some(&PathBuf::from("b.jpg")));
         let list = ["a.jpg", "b.jpg", "c.jpg", "d.jpg", "e.jpg"];
         files.set_list(list.iter().map(PathBuf::from).collect());
-        assert_eq!(files.current(), Some(&PathBuf::from("d.jpg")));
+        assert_eq!(files.current(), Some(&PathBuf::from("b.jpg")));
     }
 
     #[test]
@@ -369,6 +370,7 @@ mod tests {
         let mut files = FileList::new(&[PathBuf::from("b.jpg")]);
         assert_eq!(files.step(1), Navigation::Deferred);
         assert_eq!(files.go_to(usize::MAX), Navigation::Deferred);
+        assert_eq!(files.step(1), Navigation::Deferred);
         assert_eq!(files.step(-1), Navigation::Deferred);
         let list = ["a.jpg", "b.jpg", "c.jpg", "d.jpg", "e.jpg"];
         files.set_list(list.iter().map(PathBuf::from).collect());
