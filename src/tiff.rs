@@ -16,6 +16,14 @@ pub struct ByteRange {
     pub len: usize,
 }
 
+impl ByteRange {
+    fn fits_in(self, file_len: usize) -> bool {
+        self.offset
+            .checked_add(self.len)
+            .is_some_and(|end| end <= file_len)
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct EmbeddedJpegs {
     pub full: ByteRange,
@@ -102,17 +110,19 @@ fn walk_ifds(data: &[u8]) -> Result<IfdInfo> {
     Ok(ifds)
 }
 
-pub fn find_embedded(head: &[u8]) -> Result<EmbeddedJpegs> {
+pub fn find_embedded(head: &[u8], file_len: usize) -> Result<EmbeddedJpegs> {
     let ifds = walk_ifds(head)?;
     let mut jpegs = ifds.jpegs;
     jpegs.retain(|jpeg| jpeg.len > 0);
     jpegs.sort_unstable_by_key(|jpeg| Reverse(jpeg.len));
+    let (&full, drafts) = jpegs.split_first().context("No embedded JPEG")?;
+    ensure!(full.fits_in(file_len), "Embedded JPEG is outside the file");
     Ok(EmbeddedJpegs {
-        full: *jpegs.first().context("No embedded JPEG")?,
-        draft: jpegs
-            .get(1)
+        full,
+        draft: drafts
+            .iter()
             .copied()
-            .filter(|jpeg| jpeg.len >= DRAFT_MIN_LEN),
+            .find(|jpeg| jpeg.len >= DRAFT_MIN_LEN && jpeg.fits_in(file_len)),
         orientation: ifds.orientation.unwrap_or(1),
     })
 }
@@ -192,7 +202,7 @@ mod tests {
             }),
             orientation: 8,
         };
-        assert_eq!(find_embedded(&tiff).unwrap(), expected);
+        assert_eq!(find_embedded(&tiff, 4_000_000).unwrap(), expected);
     }
 
     #[test]
@@ -206,26 +216,33 @@ mod tests {
             draft: None,
             orientation: 1,
         };
-        assert_eq!(find_embedded(&tiff).unwrap(), expected);
+        assert_eq!(find_embedded(&tiff, 51_000).unwrap(), expected);
     }
 
     #[test]
     fn test_find_embedded_thumbnail_is_not_a_draft() {
         let tiff = make_tiff(true, &[&jpeg(1000, 7_453), &jpeg(10_000, 500_000)]);
-        assert_eq!(find_embedded(&tiff).unwrap().draft, None);
+        assert_eq!(find_embedded(&tiff, 510_000).unwrap().draft, None);
+    }
+
+    #[test]
+    fn test_find_embedded_ignores_draft_outside_file() {
+        let tiff = make_tiff(true, &[&jpeg(1000, 100_000), &jpeg(120_000, 50_000)]);
+        assert_eq!(find_embedded(&tiff, 101_000).unwrap().draft, None);
+        assert!(find_embedded(&tiff, 100_999).is_err());
     }
 
     #[test]
     fn test_find_embedded_none() {
         let tiff = make_tiff(true, &[&[(TAG_ORIENTATION, SHORT, 1)]]);
-        let err = find_embedded(&tiff).unwrap_err();
+        let err = find_embedded(&tiff, tiff.len()).unwrap_err();
         assert_eq!(err.to_string(), "No embedded JPEG");
     }
 
     #[test]
     fn test_find_embedded_ifd_outside_header() {
         let tiff = make_tiff(true, &[&jpeg(1000, 50_000), &jpeg(2000, 60_000)]);
-        assert!(find_embedded(&tiff[..30]).is_err());
+        assert!(find_embedded(&tiff[..30], 100_000).is_err());
     }
 
     #[test]
@@ -233,12 +250,13 @@ mod tests {
         let mut tiff = make_tiff(true, &[&jpeg(1000, 50_000)]);
         let next = tiff.len() - 4;
         tiff[next..].copy_from_slice(&8u32.to_le_bytes());
-        assert_eq!(find_embedded(&tiff).unwrap().full.offset, 1000);
+        assert_eq!(find_embedded(&tiff, 51_000).unwrap().full.offset, 1000);
     }
 
     #[test]
     fn test_find_embedded_not_tiff() {
-        assert!(find_embedded(b"\xff\xd8\xff\xe1 not a tiff").is_err());
+        let jpeg = b"\xff\xd8\xff\xe1 not a tiff";
+        assert!(find_embedded(jpeg, jpeg.len()).is_err());
     }
 
     #[test]

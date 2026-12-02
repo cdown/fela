@@ -347,7 +347,7 @@ impl SharedLoader {
             }));
         }
 
-        let embedded = tiff::find_embedded(&head)?;
+        let embedded = tiff::find_embedded(&head, len)?;
         if !self.output_job(job).params.is_zoom() {
             if let Some(draft) = embedded.draft {
                 let draft = self.read_span(path, &mut file, &head, draft, true)?;
