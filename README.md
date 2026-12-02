@@ -37,7 +37,6 @@ given as input.
 | `c`, `C`                | Copy current or marked filenames to the clipboard    |
 | Ctrl-u                  | Remove all marks                                     |
 | `d`, `D`                | Delete current or marked files from disk             |
-| Alt-d                   | Drop the image from the list                         |
 | `r`                     | Reload                                               |
 | `b`                     | Toggle the status bar                                |
 | `f`                     | Toggle fullscreen                                    |

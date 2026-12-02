@@ -768,19 +768,12 @@ impl Viewer {
                 self.files.unmark();
                 return self.request_redraw();
             }
-            Key::Character("d" | "D") if self.mods.alt_key() => {
-                let Some(path) = self.files.current().cloned() else {
-                    return;
-                };
-                if self.remove_files(&[path]) {
-                    el.exit();
-                }
-                return self.refresh();
-            }
-            Key::Character("d") => {
+            Key::Character("d") if !self.mods.alt_key() => {
                 return self.delete_files(self.files.current().cloned().into_iter().collect());
             }
-            Key::Character("D") => return self.delete_files(self.files.marked()),
+            Key::Character("D") if !self.mods.alt_key() => {
+                return self.delete_files(self.files.marked());
+            }
             Key::Character("r") => {
                 if let Some(path) = self.files.current() {
                     self.cache.invalidate(path);
