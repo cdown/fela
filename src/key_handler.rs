@@ -14,25 +14,32 @@ pub struct HandlerOutcome {
     pub err: Option<anyhow::Error>,
 }
 
+pub fn is_modifier(key: &Key) -> bool {
+    matches!(
+        key,
+        Key::Named(
+            NamedKey::Alt
+                | NamedKey::AltGraph
+                | NamedKey::CapsLock
+                | NamedKey::Control
+                | NamedKey::Fn
+                | NamedKey::FnLock
+                | NamedKey::Hyper
+                | NamedKey::Meta
+                | NamedKey::NumLock
+                | NamedKey::ScrollLock
+                | NamedKey::Shift
+                | NamedKey::Super
+                | NamedKey::Symbol
+                | NamedKey::SymbolLock,
+        )
+    )
+}
+
 pub fn key_name(key: &Key, mods: ModifiersState) -> Option<String> {
     let (name, is_shift_in_name) = match key {
         Key::Character(text) if text.chars().count() == 1 => (text.to_string(), true),
-        Key::Named(
-            NamedKey::Alt
-            | NamedKey::AltGraph
-            | NamedKey::CapsLock
-            | NamedKey::Control
-            | NamedKey::Fn
-            | NamedKey::FnLock
-            | NamedKey::Hyper
-            | NamedKey::Meta
-            | NamedKey::NumLock
-            | NamedKey::ScrollLock
-            | NamedKey::Shift
-            | NamedKey::Super
-            | NamedKey::Symbol
-            | NamedKey::SymbolLock,
-        ) => return None,
+        _ if is_modifier(key) => return None,
         Key::Named(named) => (format!("{named:?}"), false),
         _ => return None,
     };

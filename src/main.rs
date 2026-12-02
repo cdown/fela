@@ -678,6 +678,9 @@ impl Viewer {
     }
 
     fn on_key(&mut self, el: &ActiveEventLoop, key: &Key) {
+        if key_handler::is_modifier(key) {
+            return;
+        }
         self.notice = None;
         match self.handler_state {
             HandlerState::Idle => {}
