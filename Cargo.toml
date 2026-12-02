@@ -25,4 +25,8 @@ winit = { version = "0.30.13", features = ["rwh_06", "x11", "wayland", "wayland-
 zune-jpeg = { version = "0.5.15", features = ["std", "x86"], default-features = false }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61.2", features = ["Win32_System_Console"], default-features = false }
+trash = { version = "5.4.0", features = ["coinit_apartmentthreaded"], default-features = false }
+windows-sys = { version = "0.61.2", features = ["Win32_System_Console", "Win32_UI_Shell"], default-features = false }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+trash = { version = "5.4.0", features = ["freedesktop", "jiff"], default-features = false }

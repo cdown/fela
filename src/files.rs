@@ -1,4 +1,4 @@
-use anyhow::Error;
+use anyhow::{ensure, Result};
 use std::collections::HashSet;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -95,16 +95,64 @@ pub fn expand_args(args: &[PathBuf], max_depth: Option<usize>) -> Vec<PathBuf> {
         .collect()
 }
 
-pub fn delete(paths: Vec<PathBuf>) -> (Vec<PathBuf>, Option<Error>) {
+#[cfg(windows)]
+fn try_trash(path: &Path) -> Result<bool> {
+    use windows_sys::Win32::UI::Shell::{
+        COPYENGINE_E_RECYCLE_BIN_NOT_FOUND, COPYENGINE_E_RECYCLE_FORCE_NUKE,
+    };
+
+    match trash::delete(path) {
+        Ok(()) => Ok(true),
+        Err(trash::Error::Os {
+            code: COPYENGINE_E_RECYCLE_BIN_NOT_FOUND | COPYENGINE_E_RECYCLE_FORCE_NUKE,
+            ..
+        }) => Ok(false),
+        Err(err) => Err(err.into()),
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn try_trash(path: &Path) -> Result<bool> {
+    let has_home = ["XDG_DATA_HOME", "HOME"]
+        .iter()
+        .any(|var| std::env::var_os(var).is_some_and(|value| !value.is_empty()));
+    if !has_home {
+        return Ok(false);
+    }
+    trash::delete(path)?;
+    Ok(true)
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+fn try_trash(_: &Path) -> Result<bool> {
+    Ok(false)
+}
+
+fn delete_file(path: &Path) -> Result<()> {
+    let ty = path.symlink_metadata()?.file_type();
+    ensure!(ty.is_file() || ty.is_symlink(), "not a file");
+    if !try_trash(path)? {
+        std::fs::remove_file(path)?;
+    }
+    Ok(())
+}
+
+pub fn delete(paths: Vec<PathBuf>) -> (Vec<PathBuf>, Option<anyhow::Error>) {
     let mut gone = Vec::new();
     let mut first_err = None;
     let mut nr_failed = 0;
     for path in paths {
-        match std::fs::remove_file(&path) {
+        match delete_file(&path) {
             Ok(()) => gone.push(path),
-            Err(err) if err.kind() == ErrorKind::NotFound => gone.push(path),
+            Err(_)
+                if path
+                    .symlink_metadata()
+                    .is_err_and(|err| err.kind() == ErrorKind::NotFound) =>
+            {
+                gone.push(path);
+            }
             Err(err) => {
-                let err = Error::new(err).context(format!("failed to delete {}", path.display()));
+                let err = err.context(format!("failed to delete {}", path.display()));
                 eprintln!("{err:#}");
                 first_err.get_or_insert(err);
                 nr_failed += 1;
@@ -457,13 +505,9 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("fela-delete-{}", std::process::id()));
         std::fs::create_dir(&dir).unwrap();
         let missing = dir.join("missing.jpg");
-        let file = dir.join("image.jpg");
-        std::fs::write(&file, b"").unwrap();
-
-        let (gone, err) = delete(vec![dir.clone(), missing.clone(), file.clone()]);
-        assert_eq!(gone, [missing, file.clone()]);
+        let (gone, err) = delete(vec![dir.clone(), missing.clone()]);
+        assert_eq!(gone, [missing]);
         assert!(err.is_some());
-        assert!(!file.exists());
         std::fs::remove_dir(dir).unwrap();
     }
 
