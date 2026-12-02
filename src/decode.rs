@@ -83,13 +83,21 @@ pub struct FitParams {
     pub turns: u8,
 }
 
-fn turns_for(orientation: u16) -> u8 {
-    match orientation {
-        6 => 1,
-        3 => 2,
-        8 => 3,
-        _ => 0,
+fn orient_jpeg(img: &mut DecodedImage, orientation: u16) {
+    if matches!(orientation, 2 | 4 | 5 | 7) {
+        for row in img.px.chunks_exact_mut(img.w as usize * 3) {
+            let (left, right) = row.split_at_mut(img.w as usize / 2 * 3);
+            for (left, right) in left.chunks_exact_mut(3).zip(right.rchunks_exact_mut(3)) {
+                left.swap_with_slice(right);
+            }
+        }
     }
+    img.turns = match orientation {
+        6 | 7 => 1,
+        3 | 4 => 2,
+        5 | 8 => 3,
+        _ => 0,
+    };
 }
 
 pub fn decode(data: &[u8], orientation: Option<u16>) -> Result<DecodedImage> {
@@ -108,12 +116,14 @@ fn decode_jpeg(data: &[u8], orientation: Option<u16>) -> Result<DecodedImage> {
     let px = dec.decode().map_err(|err| anyhow!("{err}"))?;
     let info = dec.info().context("BUG: no JPEG info after decode")?;
     let orientation = orientation.or_else(|| tiff::exif_orientation(dec.exif()?));
-    Ok(DecodedImage {
+    let mut img = DecodedImage {
         w: info.width.into(),
         h: info.height.into(),
         px,
-        turns: turns_for(orientation.unwrap_or(1)),
-    })
+        turns: 0,
+    };
+    orient_jpeg(&mut img, orientation.unwrap_or(1));
+    Ok(img)
 }
 
 fn decode_png(data: &[u8]) -> Result<DecodedImage> {
@@ -313,6 +323,37 @@ fn rotate(frame: RenderedImage, turns: u8) -> RenderedImage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_mirrored_jpeg_orientations() {
+        let mut img = DecodedImage {
+            w: 3,
+            h: 2,
+            px: (1..=6).flat_map(|px| [0, 0, px]).collect(),
+            turns: 0,
+        };
+        let original = img.px.clone();
+        for (orientation, expected) in [
+            (2, [3, 2, 1, 6, 5, 4]),
+            (4, [4, 5, 6, 1, 2, 3]),
+            (5, [1, 4, 2, 5, 3, 6]),
+            (7, [6, 3, 5, 2, 4, 1]),
+        ] {
+            img.px.copy_from_slice(&original);
+            orient_jpeg(&mut img, orientation);
+            let frame = fit(
+                &img,
+                FitParams {
+                    w: 3,
+                    h: 3,
+                    upscale: false,
+                    turns: 0,
+                },
+            )
+            .unwrap();
+            assert_eq!(frame.px, expected, "orientation {orientation}");
+        }
+    }
 
     #[test]
     fn test_scale_in_bands_stays_inside_image() {
