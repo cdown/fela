@@ -677,12 +677,14 @@ impl Viewer {
             return;
         }
         let step = navigation_step(&event.logical_key);
-        let is_delete = matches!(event.logical_key.as_ref(), Key::Character("d" | "D"));
-        if is_delete && (event.repeat || is_synthetic) {
+        let key = event.logical_key.as_ref();
+        let is_single_press = matches!(key, Key::Character("d" | "D"))
+            || self.mods.control_key() && key == Key::Character("m");
+        if is_single_press && (event.repeat || is_synthetic) {
             return;
         }
         if event.repeat {
-            if !is_held && step.is_none() && event.logical_key.as_ref() != Key::Character("s") {
+            if !is_held && step.is_none() && key != Key::Character("s") {
                 self.on_key(el, &event.logical_key);
             }
             return;
@@ -725,6 +727,7 @@ impl Viewer {
         if self.mods.control_key() {
             match key.as_ref() {
                 Key::Character("x") => self.handler_state = HandlerState::Armed,
+                Key::Character("m") => self.files.invert_marks(),
                 Key::Character("u") => self.files.clear_marks(),
                 _ => {}
             }

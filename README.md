@@ -33,6 +33,7 @@ given as input.
 | `<`, `>`                | Rotate                                               |
 | `m`, `M`                | Mark, unmark                                         |
 | `N`, `P`                | Next and previous marked image                       |
+| Ctrl-m                  | Invert all marks                                     |
 | `c`, `C`                | Copy current or marked filenames to the clipboard    |
 | Ctrl-u                  | Remove all marks                                     |
 | `d`, `D`                | Delete current or marked files from disk             |

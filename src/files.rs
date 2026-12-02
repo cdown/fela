@@ -9,6 +9,7 @@ pub struct FileList {
     list: Vec<PathBuf>,
     cur: usize,
     marked: HashSet<PathBuf>,
+    mark_unlisted: bool,
     pub is_listing: bool,
     pending_go_to: Option<usize>,
     pending_steps: Vec<isize>,
@@ -131,6 +132,7 @@ impl FileList {
             list,
             cur: 0,
             marked: HashSet::new(),
+            mark_unlisted: false,
             is_listing: true,
             pending_go_to: None,
             pending_steps: Vec::new(),
@@ -140,10 +142,12 @@ impl FileList {
 
     pub fn set_list(&mut self, list: Vec<PathBuf>) {
         let removed = std::mem::take(&mut self.pending_removed);
-        let cur = self
-            .current()
-            .or(removed.first())
-            .and_then(|cur| list.iter().position(|p| p == cur));
+        let current = self.list.get(self.cur).or(removed.first());
+        let cur = current.and_then(|cur| list.iter().position(|p| p == cur));
+        if std::mem::take(&mut self.mark_unlisted) {
+            self.marked
+                .extend(list.iter().filter(|&path| Some(path) != current).cloned());
+        }
         self.cur = cur.unwrap_or(0);
         self.list = list;
         self.is_listing = false;
@@ -228,6 +232,19 @@ impl FileList {
 
     pub fn clear_marks(&mut self) {
         self.marked.clear();
+        self.mark_unlisted = false;
+    }
+
+    pub fn invert_marks(&mut self) {
+        self.marked = self
+            .list
+            .iter()
+            .filter(|path| !self.marked.contains(*path))
+            .cloned()
+            .collect();
+        if self.is_listing {
+            self.mark_unlisted = !self.mark_unlisted;
+        }
     }
 
     pub fn marked(&self) -> Vec<PathBuf> {
@@ -372,6 +389,33 @@ mod tests {
         let mut files = files(&["a", "b", "c"], 0);
         mark(&mut files, &[2, 0]);
         assert_eq!(files.marked(), [PathBuf::from("a"), PathBuf::from("c")]);
+    }
+
+    #[test]
+    fn test_invert_marks() {
+        let mut files = files(&["a", "b", "a", "c"], 0);
+        files.mark();
+        files.invert_marks();
+        assert_eq!(files.marked(), ["b", "c"].map(PathBuf::from));
+        files.invert_marks();
+        assert_eq!(files.marked(), ["a", "a"].map(PathBuf::from));
+    }
+
+    #[test]
+    fn test_invert_marks_while_listing() {
+        let current = [PathBuf::from("b.jpg")];
+        let list = ["a.jpg", "b.jpg", "c.jpg"].map(PathBuf::from).to_vec();
+        let mut files = FileList::new(&current);
+        files.mark();
+        files.invert_marks();
+        files.set_list(list.clone());
+        assert_eq!(files.marked(), ["a.jpg", "c.jpg"].map(PathBuf::from));
+
+        let mut files = FileList::new(&current);
+        files.invert_marks();
+        files.clear_marks();
+        files.set_list(list);
+        assert!(!files.has_marks());
     }
 
     #[test]
