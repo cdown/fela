@@ -350,7 +350,7 @@ impl Viewer {
         if is_empty {
             self.shown_frame = None;
         }
-        is_empty
+        is_empty && !self.files.is_listing
     }
 
     fn on_handler_key(&mut self, key: &Key) {
@@ -874,6 +874,10 @@ impl ApplicationHandler<ViewerEvent> for Viewer {
             }
             ViewerEvent::Listed(list) => {
                 self.files.set_list(list);
+                if self.files.len() == 0 && !matches!(self.handler_state, HandlerState::Failed(_)) {
+                    el.exit();
+                    return;
+                }
                 self.trail.clear();
                 self.refresh();
             }

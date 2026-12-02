@@ -10,6 +10,7 @@ pub struct FileList {
     pub is_listing: bool,
     pending_go_to: Option<usize>,
     pending_steps: Vec<isize>,
+    pending_removed: Vec<PathBuf>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -105,16 +106,22 @@ impl FileList {
             is_listing: true,
             pending_go_to: None,
             pending_steps: Vec::new(),
+            pending_removed: Vec::new(),
         }
     }
 
     pub fn set_list(&mut self, list: Vec<PathBuf>) {
+        let removed = std::mem::take(&mut self.pending_removed);
         let cur = self
             .current()
+            .or(removed.first())
             .and_then(|cur| list.iter().position(|p| p == cur));
         self.cur = cur.unwrap_or(0);
         self.list = list;
         self.is_listing = false;
+        if !removed.is_empty() {
+            self.remove(&removed);
+        }
         if let Some(idx) = self.pending_go_to.take() {
             self.go_to(idx);
         }
@@ -218,6 +225,9 @@ impl FileList {
     }
 
     pub fn remove(&mut self, paths: &[PathBuf]) {
+        if self.is_listing {
+            self.pending_removed.extend_from_slice(paths);
+        }
         let nr_kept_before = self.list[..self.cur.min(self.list.len())]
             .iter()
             .filter(|path| !paths.contains(path))
@@ -355,6 +365,19 @@ mod tests {
         files.go_to(2);
         files.remove(&[PathBuf::from("d")]);
         assert_eq!(files.current(), Some(&PathBuf::from("c")));
+    }
+
+    #[test]
+    fn test_remove_while_listing() {
+        let first = PathBuf::from("b.jpg");
+        let mut files = FileList::new(std::slice::from_ref(&first));
+        files.remove(std::slice::from_ref(&first));
+        assert!(files.current().is_none());
+
+        files.set_list(["a.jpg", "b.jpg", "c.jpg"].map(PathBuf::from).to_vec());
+        assert_eq!(files.current(), Some(&PathBuf::from("c.jpg")));
+        assert_eq!(files.position(1, &first), None);
+        assert_eq!(files.len(), 2);
     }
 
     #[test]
