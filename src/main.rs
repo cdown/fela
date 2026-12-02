@@ -115,14 +115,18 @@ enum ViewerEvent {
     Listed(Vec<PathBuf>),
     Loaded(loader::LoadResult),
     HandlerDone(key_handler::HandlerOutcome),
+    Deleted {
+        gone: Vec<PathBuf>,
+        err: Option<anyhow::Error>,
+    },
 }
 
 enum HandlerState {
     Idle,
     /// The prefix key was pressed, and the next key goes to the handler.
     Armed,
-    Running,
-    Failed(anyhow::Error),
+    Running(&'static str),
+    Failed(&'static str, anyhow::Error),
 }
 
 enum IdleZoom {
@@ -221,7 +225,7 @@ impl Viewer {
     }
 
     fn bar_height(&self) -> usize {
-        if self.is_bar_shown || matches!(self.handler_state, HandlerState::Failed(_)) {
+        if self.is_bar_shown || matches!(self.handler_state, HandlerState::Failed(..)) {
             bar::HEIGHT
         } else {
             0
@@ -301,8 +305,8 @@ impl Viewer {
         let left = match (&self.notice, &self.handler_state) {
             (Some(notice), _) => notice.clone(),
             (None, HandlerState::Armed) => "key handler: press a key, or Escape to abort".into(),
-            (None, HandlerState::Running) => "key handler: running".into(),
-            (None, HandlerState::Failed(err)) => format!("key handler: {err:#}"),
+            (None, HandlerState::Running(action)) => format!("{action}: running"),
+            (None, HandlerState::Failed(action, err)) => format!("{action}: {err:#}"),
             (None, HandlerState::Idle) => self
                 .files
                 .current()
@@ -366,21 +370,44 @@ impl Viewer {
         if paths.is_empty() {
             paths.extend(self.files.current().cloned());
         }
-        self.handler_state = HandlerState::Running;
+        self.handler_state = HandlerState::Running("key handler");
         key_handler::spawn(self.cfg.handler.clone(), name, paths, self.proxy.clone());
         self.request_redraw();
     }
 
     fn on_handler_done(&mut self, el: &ActiveEventLoop, outcome: key_handler::HandlerOutcome) {
-        self.handler_state = HandlerState::Idle;
         for path in &outcome.changed {
             if self.files.position(self.files.index(), path).is_some() {
                 self.cache.invalidate(path);
             }
         }
-        let is_empty = self.remove_files(&outcome.gone);
-        if let Some(err) = outcome.err {
-            self.handler_state = HandlerState::Failed(err);
+        self.on_action_done(el, "key handler", &outcome.gone, outcome.err);
+    }
+
+    fn delete_files(&mut self, paths: Vec<PathBuf>) {
+        if paths.is_empty() {
+            return;
+        }
+        self.handler_state = HandlerState::Running("delete");
+        let proxy = self.proxy.clone();
+        std::thread::spawn(move || {
+            let (gone, err) = files::delete(paths);
+            let _ = proxy.send_event(ViewerEvent::Deleted { gone, err });
+        });
+        self.request_redraw();
+    }
+
+    fn on_action_done(
+        &mut self,
+        el: &ActiveEventLoop,
+        action: &'static str,
+        gone: &[PathBuf],
+        err: Option<anyhow::Error>,
+    ) {
+        self.handler_state = HandlerState::Idle;
+        let is_empty = self.remove_files(gone);
+        if let Some(err) = err {
+            self.handler_state = HandlerState::Failed(action, err);
         } else if is_empty {
             el.exit();
         }
@@ -650,6 +677,10 @@ impl Viewer {
             return;
         }
         let step = navigation_step(&event.logical_key);
+        let is_delete = matches!(event.logical_key.as_ref(), Key::Character("d" | "D"));
+        if is_delete && (event.repeat || is_synthetic) {
+            return;
+        }
         if event.repeat {
             if !is_held && step.is_none() && event.logical_key.as_ref() != Key::Character("s") {
                 self.on_key(el, &event.logical_key);
@@ -663,7 +694,7 @@ impl Viewer {
             .filter(|_| {
                 matches!(
                     self.handler_state,
-                    HandlerState::Idle | HandlerState::Failed(_)
+                    HandlerState::Idle | HandlerState::Failed(..)
                 ) && !self.mods.control_key()
             })
             .map(|step| HeldNavigation::new(event.physical_key, step, Instant::now()));
@@ -685,8 +716,8 @@ impl Viewer {
         match self.handler_state {
             HandlerState::Idle => {}
             HandlerState::Armed => return self.on_handler_key(key),
-            HandlerState::Running => return,
-            HandlerState::Failed(_) => {
+            HandlerState::Running(_) => return,
+            HandlerState::Failed(..) => {
                 self.handler_state = HandlerState::Idle;
                 self.refresh();
             }
@@ -734,7 +765,7 @@ impl Viewer {
                 self.files.unmark();
                 return self.request_redraw();
             }
-            Key::Character("D") => {
+            Key::Character("d" | "D") if self.mods.alt_key() => {
                 let Some(path) = self.files.current().cloned() else {
                     return;
                 };
@@ -743,6 +774,10 @@ impl Viewer {
                 }
                 return self.refresh();
             }
+            Key::Character("d") => {
+                return self.delete_files(self.files.current().cloned().into_iter().collect());
+            }
+            Key::Character("D") => return self.delete_files(self.files.marked()),
             Key::Character("r") => {
                 if let Some(path) = self.files.current() {
                     self.cache.invalidate(path);
@@ -874,7 +909,8 @@ impl ApplicationHandler<ViewerEvent> for Viewer {
             }
             ViewerEvent::Listed(list) => {
                 self.files.set_list(list);
-                if self.files.len() == 0 && !matches!(self.handler_state, HandlerState::Failed(_)) {
+                if self.files.len() == 0 && !matches!(self.handler_state, HandlerState::Failed(..))
+                {
                     el.exit();
                     return;
                 }
@@ -883,6 +919,7 @@ impl ApplicationHandler<ViewerEvent> for Viewer {
             }
             ViewerEvent::Loaded(loaded) => self.on_loaded(loaded),
             ViewerEvent::HandlerDone(outcome) => self.on_handler_done(el, outcome),
+            ViewerEvent::Deleted { gone, err } => self.on_action_done(el, "delete", &gone, err),
         }
     }
 

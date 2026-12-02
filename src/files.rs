@@ -1,4 +1,6 @@
+use anyhow::Error;
 use std::collections::HashSet;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 const IMAGE_EXTS: [&str; 4] = ["jpg", "jpeg", "png", "arw"];
@@ -90,6 +92,32 @@ pub fn expand_args(args: &[PathBuf], max_depth: Option<usize>) -> Vec<PathBuf> {
             }
         })
         .collect()
+}
+
+pub fn delete(paths: Vec<PathBuf>) -> (Vec<PathBuf>, Option<Error>) {
+    let mut gone = Vec::new();
+    let mut first_err = None;
+    let mut nr_failed = 0;
+    for path in paths {
+        match std::fs::remove_file(&path) {
+            Ok(()) => gone.push(path),
+            Err(err) if err.kind() == ErrorKind::NotFound => gone.push(path),
+            Err(err) => {
+                let err = Error::new(err).context(format!("failed to delete {}", path.display()));
+                eprintln!("{err:#}");
+                first_err.get_or_insert(err);
+                nr_failed += 1;
+            }
+        }
+    }
+    let err = first_err.map(|err| {
+        if nr_failed > 1 {
+            err.context(format!("{nr_failed} deletions failed"))
+        } else {
+            err
+        }
+    });
+    (gone, err)
 }
 
 impl FileList {
@@ -378,6 +406,21 @@ mod tests {
         assert_eq!(files.current(), Some(&PathBuf::from("c.jpg")));
         assert_eq!(files.position(1, &first), None);
         assert_eq!(files.len(), 2);
+    }
+
+    #[test]
+    fn test_delete_continues_after_failure() {
+        let dir = std::env::temp_dir().join(format!("fela-delete-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let missing = dir.join("missing.jpg");
+        let file = dir.join("image.jpg");
+        std::fs::write(&file, b"").unwrap();
+
+        let (gone, err) = delete(vec![dir.clone(), missing.clone(), file.clone()]);
+        assert_eq!(gone, [missing, file.clone()]);
+        assert!(err.is_some());
+        assert!(!file.exists());
+        std::fs::remove_dir(dir).unwrap();
     }
 
     #[test]
