@@ -157,8 +157,8 @@ impl HeldNavigation {
 
 fn navigation_step(key: &Key) -> Option<isize> {
     match key.as_ref() {
-        Key::Character("n") | Key::Named(NamedKey::Space) => Some(1),
-        Key::Character("p") | Key::Named(NamedKey::Backspace) => Some(-1),
+        Key::Character("n" | "x") | Key::Named(NamedKey::Space) => Some(1),
+        Key::Character("p" | "z") | Key::Named(NamedKey::Backspace) => Some(-1),
         _ => None,
     }
 }

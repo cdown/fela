@@ -21,8 +21,8 @@ given as input.
 
 | Key                     | Action                                               |
 |-------------------------|------------------------------------------------------|
-| `n`, Space              | Next image                                           |
-| `p`, Backspace          | Previous image                                       |
+| `n`, `x`, Space         | Next image                                           |
+| `p`, `z`, Backspace     | Previous image                                       |
 | `]`, `[`                | Forward and back by `jump` images                    |
 | `g`, `G`                | First image, last image or image number *count*      |
 | `+`, `-`                | Zoom in and out                                      |
