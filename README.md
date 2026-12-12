@@ -49,9 +49,8 @@ Most keys take a vim-style count typed before them. For example, `5n` goes five
 images forward.
 
 The first `d` or `D` shows what will be deleted. Press the same key again to
-confirm. Escape, another shortcut, or loss of focus cancels the prompt.
-Deletion moves files to the Recycle Bin or Trash when available. Otherwise
-deletion is permanent.
+delete permanently. Escape, another shortcut, or loss of focus cancels the
+prompt.
 
 ## Configuration
 
