@@ -435,6 +435,7 @@ dependencies = [
  "clap",
  "dunce",
  "fast_image_resize",
+ "lcms2",
  "noto-sans-mono-bitmap",
  "png",
  "serde",
@@ -443,6 +444,7 @@ dependencies = [
  "trash",
  "windows-sys 0.61.2",
  "winit",
+ "x11rb",
  "zune-jpeg",
 ]
 
@@ -709,6 +711,29 @@ dependencies = [
  "cfg-if",
  "futures-util",
  "wasm-bindgen",
+]
+
+[[package]]
+name = "lcms2"
+version = "6.0.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2249d276363ddd7591b2e049d61d3d2be5efe8acabd670f4e9480e5fecbb5a60"
+dependencies = [
+ "bytemuck",
+ "foreign-types",
+ "lcms2-sys",
+]
+
+[[package]]
+name = "lcms2-sys"
+version = "4.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9a0fc4c537f27eb6fd5497862c47072f731c96fc914eba9f63f385240d5978b3"
+dependencies = [
+ "cc",
+ "dunce",
+ "libc",
+ "pkg-config",
 ]
 
 [[package]]

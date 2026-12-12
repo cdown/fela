@@ -240,12 +240,14 @@ mod tests {
             h: 512,
             px: vec![0; original_bytes],
             turns: 0,
+            icc_profile: None,
         };
         let size = params.size(source.upright_size(0));
         let frame = Arc::new(RenderedImage {
             w: size.w,
             h: size.h,
             px: vec![0; size.frame_bytes() / 4],
+            icc_profile: None,
         });
         LoadResult {
             job: LoadJob {

@@ -2,6 +2,7 @@ use crate::tiff;
 use anyhow::{anyhow, bail, Context, Result};
 use fast_image_resize as fr;
 use std::io::Cursor;
+use std::sync::Arc;
 use zune_jpeg::zune_core::bytestream::ZCursor;
 use zune_jpeg::zune_core::colorspace::ColorSpace;
 use zune_jpeg::zune_core::options::DecoderOptions;
@@ -12,6 +13,7 @@ pub struct DecodedImage {
     pub h: u32,
     pub px: Vec<u8>,
     pub turns: u8,
+    pub icc_profile: Option<Arc<[u8]>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -65,6 +67,7 @@ pub struct RenderedImage {
     pub w: u32,
     pub h: u32,
     pub px: Vec<u32>,
+    pub icc_profile: Option<Arc<[u8]>>,
 }
 
 #[derive(Clone, Copy)]
@@ -121,6 +124,7 @@ fn decode_jpeg(data: &[u8], orientation: Option<u16>) -> Result<DecodedImage> {
         h: info.height.into(),
         px,
         turns: 0,
+        icc_profile: dec.icc_profile().map(Arc::from),
     };
     orient_jpeg(&mut img, orientation.unwrap_or(1));
     Ok(img)
@@ -155,6 +159,7 @@ fn decode_png(data: &[u8]) -> Result<DecodedImage> {
         h: info.height,
         px,
         turns: 0,
+        icc_profile: reader.info().icc_profile.as_deref().map(Arc::from),
     })
 }
 
@@ -288,7 +293,13 @@ pub fn render(
         1
     };
     let px = scale(img, src, (w, h), nr_threads)?;
-    Ok(rotate(RenderedImage { w, h, px }, turns))
+    let frame = RenderedImage {
+        w,
+        h,
+        px,
+        icc_profile: img.icc_profile.clone(),
+    };
+    Ok(rotate(frame, turns))
 }
 
 fn rotate(frame: RenderedImage, turns: u8) -> RenderedImage {
@@ -317,6 +328,7 @@ fn rotate(frame: RenderedImage, turns: u8) -> RenderedImage {
         w: frame.h,
         h: frame.w,
         px,
+        icc_profile: frame.icc_profile,
     }
 }
 
@@ -331,6 +343,7 @@ mod tests {
             h: 2,
             px: (1..=6).flat_map(|px| [0, 0, px]).collect(),
             turns: 0,
+            icc_profile: None,
         };
         let original = img.px.clone();
         for (orientation, expected) in [
@@ -362,6 +375,7 @@ mod tests {
             h: 3744,
             px: vec![0; 8 * 3744 * 3],
             turns: 0,
+            icc_profile: None,
         };
         let crop = ImageRect {
             x: 0.0,
@@ -383,7 +397,13 @@ mod tests {
         })
         .take((w * h * 3) as usize)
         .collect();
-        let img = DecodedImage { w, h, px, turns: 0 };
+        let img = DecodedImage {
+            w,
+            h,
+            px,
+            turns: 0,
+            icc_profile: None,
+        };
         let src = UnrotatedRect {
             left: 10.5,
             top: 7.25,
@@ -401,6 +421,7 @@ mod tests {
             w: 2,
             h: 3,
             px: vec![1, 2, 3, 4, 5, 6],
+            icc_profile: None,
         }
     }
 

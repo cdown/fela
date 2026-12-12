@@ -80,6 +80,7 @@ pub fn render(frame: &RenderedImage) -> (RenderedImage, Option<f64>) {
             w: frame.w,
             h: frame.h,
             px,
+            icc_profile: None,
         },
         score,
     )
@@ -105,6 +106,7 @@ mod tests {
                     red << 16 | 0x1010
                 })
                 .collect(),
+            icc_profile: None,
         };
         let (result, sharp) = render(&frame(2));
         let (_, soft) = render(&frame(1));

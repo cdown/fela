@@ -20,8 +20,10 @@ use winit::window::{Window, WindowAttributes, WindowId};
 
 mod bar;
 mod cache;
+mod colour;
 mod config;
 mod decode;
+mod display;
 mod files;
 mod key_handler;
 mod loader;
@@ -217,6 +219,7 @@ struct Viewer {
     cfg: config::Config,
     files: files::FileList,
     cache: cache::ImageCache,
+    colour: colour::ColourManagement,
     loader: loader::Loader,
     size: PhysicalSize<u32>,
     is_bar_shown: bool,
@@ -257,6 +260,7 @@ impl Viewer {
         let window = Rc::new(el.create_window(attrs)?);
         let ctx = softbuffer::Context::new(window.clone()).map_err(|err| anyhow!("{err}"))?;
         self.surface = Some(Surface::new(&ctx, window.clone()).map_err(|err| anyhow!("{err}"))?);
+        self.colour.update_display(&window, true);
         self.window = Some(window);
         if FOCUS_AFTER_FIRST_IMAGE {
             self.focus_by = Some(Instant::now() + FOCUS_DEADLINE);
@@ -268,6 +272,16 @@ impl Viewer {
     /// window to paint itself.
     fn request_redraw(&mut self) {
         self.needs_redraw = true;
+    }
+
+    fn update_display_profile(&mut self, force: bool) {
+        if self
+            .window
+            .as_ref()
+            .is_some_and(|window| self.colour.update_display(window, force))
+        {
+            self.request_redraw();
+        }
     }
 
     fn bar_height(&self) -> usize {
@@ -678,10 +692,11 @@ impl Viewer {
         surface.resize(w, h).map_err(|err| anyhow!("{err}"))?;
         let mut buf = surface.buffer_mut().map_err(|err| anyhow!("{err}"))?;
         let (area, bar) = buf.split_at_mut((buf_h - bar_h) * buf_w);
-        let frame = sharpness
-            .as_ref()
-            .map(|(frame, _)| frame)
-            .or(self.shown_frame.as_deref());
+        let frame = sharpness.as_ref().map(|(frame, _)| frame).or_else(|| {
+            self.shown_frame
+                .as_ref()
+                .map(|frame| self.colour.frame(frame))
+        });
         match frame {
             Some(frame) => view::draw(area, buf_w, buf_h - bar_h, frame),
             None => area.fill(0),
@@ -1005,13 +1020,19 @@ impl ApplicationHandler<ViewerEvent> for Viewer {
                 self.held_navigation = None;
                 self.take_pending_delete();
             }
+            WindowEvent::Focused(true) => self.update_display_profile(true),
+            WindowEvent::Moved(_) => self.update_display_profile(false),
             WindowEvent::ModifiersChanged(mods) => {
                 if self.mods != mods.state() {
                     self.held_navigation = None;
                 }
                 self.mods = mods.state();
             }
-            WindowEvent::Resized(_) | WindowEvent::RedrawRequested => self.request_redraw(),
+            WindowEvent::Resized(_) => {
+                self.update_display_profile(false);
+                self.request_redraw();
+            }
+            WindowEvent::RedrawRequested => self.request_redraw(),
             _ => {}
         }
     }
@@ -1098,6 +1119,7 @@ fn main() -> Result<()> {
 
     let mut app = Viewer {
         cache: cache::ImageCache::new(cfg.cache_mb),
+        colour: colour::ColourManagement::new(),
         loader: loader::Loader::new(cfg.prefetch_inflight, el.create_proxy(), gate_tx),
         is_fullscreen: args.fullscreen || cfg.fullscreen,
         args,
