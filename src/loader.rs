@@ -63,9 +63,11 @@ enum Phase {
 struct InFlight {
     path: PathBuf,
     phase: Phase,
+    is_reserved: bool,
     was_current: bool,
 }
 
+#[derive(Debug, PartialEq, Eq)]
 enum ReadTurn {
     Read,
     Wait,
@@ -88,6 +90,32 @@ struct LoadQueue {
 }
 
 impl LoadQueue {
+    fn take_job(&mut self, is_reserved: bool) -> Option<LoadJob> {
+        let prefetch = if is_reserved {
+            &[][..]
+        } else {
+            &self.prefetch[..]
+        };
+        let job = self
+            .current
+            .iter()
+            .chain(prefetch)
+            .find(|job| self.phase(&job.path).is_none())?
+            .clone();
+        let phase = if job.original.is_some() {
+            Phase::Decoding
+        } else {
+            Phase::Reading
+        };
+        self.in_flight.push(InFlight {
+            path: job.path.clone(),
+            phase,
+            is_reserved,
+            was_current: self.current.as_ref().is_some_and(|c| c.path == job.path),
+        });
+        Some(job)
+    }
+
     fn wanted(&self, job: &LoadJob) -> Option<&LoadJob> {
         self.current
             .iter()
@@ -116,31 +144,33 @@ impl LoadQueue {
             .any(|job| job.path == path)
     }
 
-    /// Reads happen one at a time and in priority order, since on slow storage a speculative read
-    /// would otherwise delay the one the user is waiting for. Decoding is not limited like this.
-    fn read_turn(&self, path: &Path) -> ReadTurn {
-        if let Some(current) = &self.current {
-            if current.path == path {
-                return ReadTurn::Read;
-            }
-            // The worker reserved for the current image will get to it soon even if it has not
-            // been picked up yet, so wait for that as well.
-            let is_reading = matches!(self.phase(&current.path), None | Some(Phase::Reading));
-            if current.original.is_none() && is_reading {
-                return if self.is_wanted(path) {
-                    ReadTurn::Wait
-                } else {
-                    ReadTurn::Cancelled
-                };
-            }
+    fn read_turn(&self, path: &Path, is_for_draft: bool) -> ReadTurn {
+        let current = self.current.as_ref();
+        if current.is_some_and(|job| job.path == path) {
+            return ReadTurn::Read;
         }
-        let Some(ahead) = self.prefetch.iter().position(|job| job.path == path) else {
+        let current_phase = current.and_then(|job| self.phase(&job.path));
+        let in_flight = self.in_flight(path).expect("BUG: read without a job");
+        // All other workers may be waiting for the unclaimed current image to start reading.
+        if in_flight.is_reserved && current.is_some() && current_phase.is_none() {
             return ReadTurn::Cancelled;
+        }
+
+        let Some(ahead) = self.prefetch.iter().position(|job| job.path == path) else {
+            // Finish drafts of images the user passed while reading from slow storage.
+            return if is_for_draft && in_flight.was_current {
+                ReadTurn::Read
+            } else {
+                ReadTurn::Cancelled
+            };
         };
-        let is_blocked = self.prefetch[..ahead]
-            .iter()
-            .any(|job| self.phase(&job.path) == Some(Phase::Reading));
-        if is_blocked {
+        let current_needs_disk = current.is_some_and(|job| job.original.is_none())
+            && matches!(current_phase, None | Some(Phase::Reading));
+        if current_needs_disk
+            || self.prefetch[..ahead]
+                .iter()
+                .any(|job| self.phase(&job.path) == Some(Phase::Reading))
+        {
             ReadTurn::Wait
         } else {
             ReadTurn::Read
@@ -164,54 +194,22 @@ impl SharedLoader {
     fn next_job(&self, is_reserved: bool) -> LoadJob {
         let mut state = self.lock();
         loop {
-            let prefetch = if is_reserved {
-                &[][..]
-            } else {
-                &state.prefetch[..]
-            };
-            let job = state
-                .current
-                .iter()
-                .chain(prefetch)
-                .find(|job| state.phase(&job.path).is_none())
-                .cloned();
-            if let Some(job) = job {
-                let phase = if job.original.is_some() {
-                    Phase::Decoding
-                } else {
-                    Phase::Reading
-                };
-                let was_current = state.current.as_ref().is_some_and(|c| c.path == job.path);
-                state.in_flight.push(InFlight {
-                    path: job.path.clone(),
-                    phase,
-                    was_current,
-                });
+            if let Some(job) = state.take_job(is_reserved) {
                 return job;
             }
             state = self.wake.wait(state).expect("BUG: loader state poisoned");
         }
     }
 
-    // On slow storage, cancelling every superseded read while moving quickly would leave nothing
-    // to show. Finish reading the draft of any image that was current, even after the user moves
-    // on.
     fn wait_for_disk(&self, path: &Path, is_for_draft: bool) -> JobStatus {
         let mut state = self.lock();
         loop {
-            match state.read_turn(path) {
+            match state.read_turn(path, is_for_draft) {
                 ReadTurn::Read => return JobStatus::Continue,
                 ReadTurn::Wait => {
                     state = self.wake.wait(state).expect("BUG: loader state poisoned")
                 }
-                ReadTurn::Cancelled => {
-                    let was_current = state.in_flight(path).is_some_and(|job| job.was_current);
-                    return if is_for_draft && was_current {
-                        JobStatus::Continue
-                    } else {
-                        JobStatus::Cancelled
-                    };
-                }
+                ReadTurn::Cancelled => return JobStatus::Cancelled,
             }
         }
     }
@@ -471,5 +469,62 @@ impl Loader {
         }
         state.prefetch = prefetch;
         self.shared.wake.notify_all();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::decode::ImageSize;
+    use crate::view::View;
+
+    fn job(path: &str) -> LoadJob {
+        LoadJob {
+            idx: 0,
+            path: PathBuf::from(path),
+            params: View::new().frame_params(ImageSize { w: 640, h: 480 }, true),
+            revision: 0,
+            original: None,
+        }
+    }
+
+    #[test]
+    fn test_reserved_worker_yields_to_unclaimed_current() {
+        let mut queue = LoadQueue {
+            current: Some(job("first")),
+            prefetch: vec![job("nearby")],
+            ..LoadQueue::default()
+        };
+        let first = queue.take_job(true).unwrap();
+        let nearby = queue.take_job(false).unwrap();
+
+        queue.current = Some(job("next"));
+        queue.prefetch.push(first.clone());
+        assert_eq!(queue.read_turn(&nearby.path, false), ReadTurn::Wait);
+        assert_eq!(queue.read_turn(&first.path, true), ReadTurn::Cancelled);
+        queue.in_flight.retain(|job| job.path != first.path);
+
+        let next = queue.take_job(true).unwrap();
+        assert_eq!(next.path, Path::new("next"));
+        assert_eq!(queue.read_turn(&next.path, true), ReadTurn::Read);
+
+        queue.current = Some(first);
+        assert_eq!(queue.read_turn(&next.path, false), ReadTurn::Cancelled);
+        queue.in_flight.retain(|job| job.path != next.path);
+        let previous = queue.take_job(true).unwrap();
+        assert_eq!(previous.path, Path::new("first"));
+        assert_eq!(queue.read_turn(&previous.path, true), ReadTurn::Read);
+    }
+
+    #[test]
+    fn test_retired_current_can_finish_draft() {
+        let mut queue = LoadQueue {
+            current: Some(job("first")),
+            ..LoadQueue::default()
+        };
+        let first = queue.take_job(true).unwrap();
+        queue.current = None;
+        assert_eq!(queue.read_turn(&first.path, true), ReadTurn::Read);
+        assert_eq!(queue.read_turn(&first.path, false), ReadTurn::Cancelled);
     }
 }
