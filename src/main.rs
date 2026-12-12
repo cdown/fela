@@ -129,6 +129,30 @@ enum HandlerState {
     Failed(&'static str, anyhow::Error),
 }
 
+enum DeleteRequest {
+    Current(PathBuf),
+    Marked(Vec<PathBuf>),
+}
+
+impl DeleteRequest {
+    fn prompt(&self) -> String {
+        match self {
+            Self::Current(path) => {
+                let name = path
+                    .file_name()
+                    .unwrap_or(path.as_os_str())
+                    .to_string_lossy();
+                format!("{name} (press d again to delete)")
+            }
+            Self::Marked(paths) => {
+                let nr = paths.len();
+                let files = if nr == 1 { "file" } else { "files" };
+                format!("{nr} marked {files} (press Shift+D again to delete)")
+            }
+        }
+    }
+}
+
 enum IdleZoom {
     WaitingForFrame,
     WaitingUntil(Instant),
@@ -184,6 +208,7 @@ struct Viewer {
     key_prefix: Option<usize>,
     mods: ModifiersState,
     handler_state: HandlerState,
+    pending_delete: Option<DeleteRequest>,
     notice: Option<String>,
     clipboard: Option<arboard::Clipboard>,
     proxy: EventLoopProxy<ViewerEvent>,
@@ -225,7 +250,10 @@ impl Viewer {
     }
 
     fn bar_height(&self) -> usize {
-        if self.is_bar_shown || matches!(self.handler_state, HandlerState::Failed(..)) {
+        if self.is_bar_shown
+            || self.pending_delete.is_some()
+            || matches!(self.handler_state, HandlerState::Failed(..))
+        {
             bar::HEIGHT
         } else {
             0
@@ -302,12 +330,13 @@ impl Viewer {
 
     fn status(&self, detail: Option<f64>) -> (String, String) {
         let cur = self.files.index();
-        let left = match (&self.notice, &self.handler_state) {
-            (Some(notice), _) => notice.clone(),
-            (None, HandlerState::Armed) => "key handler: press a key, or Escape to abort".into(),
-            (None, HandlerState::Running(action)) => format!("{action}: running"),
-            (None, HandlerState::Failed(action, err)) => format!("{action}: {err:#}"),
-            (None, HandlerState::Idle) => self
+        let left = match (&self.pending_delete, &self.notice, &self.handler_state) {
+            (Some(request), _, _) => request.prompt(),
+            (_, Some(notice), _) => notice.clone(),
+            (_, _, HandlerState::Armed) => "key handler: press a key, or Escape to abort".into(),
+            (_, _, HandlerState::Running(action)) => format!("{action}: running"),
+            (_, _, HandlerState::Failed(action, err)) => format!("{action}: {err:#}"),
+            (_, _, HandlerState::Idle) => self
                 .files
                 .current()
                 .map_or(String::new(), |path| path.display().to_string()),
@@ -384,10 +413,30 @@ impl Viewer {
         self.on_action_done(el, "key handler", &outcome.gone, outcome.err);
     }
 
-    fn delete_files(&mut self, paths: Vec<PathBuf>) {
-        if paths.is_empty() {
-            return;
+    fn take_pending_delete(&mut self) -> Option<DeleteRequest> {
+        let pending = self.pending_delete.take();
+        if pending.is_some() {
+            self.refresh();
         }
+        pending
+    }
+
+    fn on_delete_key(&mut self, key: &str, pending: Option<DeleteRequest>) {
+        self.pending_delete = match (key, pending) {
+            ("d", Some(DeleteRequest::Current(path))) => return self.delete_files(vec![path]),
+            ("D", Some(DeleteRequest::Marked(paths))) => return self.delete_files(paths),
+            ("d", _) => self.files.current().cloned().map(DeleteRequest::Current),
+            _ => {
+                let paths = self.files.marked();
+                (!paths.is_empty()).then_some(DeleteRequest::Marked(paths))
+            }
+        };
+        if self.pending_delete.is_some() {
+            self.refresh();
+        }
+    }
+
+    fn delete_files(&mut self, paths: Vec<PathBuf>) {
         self.handler_state = HandlerState::Running("delete");
         let proxy = self.proxy.clone();
         std::thread::spawn(move || {
@@ -712,8 +761,14 @@ impl Viewer {
 
     fn on_key(&mut self, el: &ActiveEventLoop, key: &Key) {
         if key_handler::is_modifier(key) {
+            if *key != Key::Named(NamedKey::Shift)
+                || !matches!(self.pending_delete, Some(DeleteRequest::Marked(_)))
+            {
+                self.take_pending_delete();
+            }
             return;
         }
+        let pending_delete = self.take_pending_delete();
         self.notice = None;
         match self.handler_state {
             HandlerState::Idle => {}
@@ -768,11 +823,8 @@ impl Viewer {
                 self.files.unmark();
                 return self.request_redraw();
             }
-            Key::Character("d") if !self.mods.alt_key() => {
-                return self.delete_files(self.files.current().cloned().into_iter().collect());
-            }
-            Key::Character("D") if !self.mods.alt_key() => {
-                return self.delete_files(self.files.marked());
+            Key::Character(key @ ("d" | "D")) if !self.mods.alt_key() => {
+                return self.on_delete_key(key, pending_delete);
             }
             Key::Character("r") => {
                 if let Some(path) = self.files.current() {
@@ -904,6 +956,7 @@ impl ApplicationHandler<ViewerEvent> for Viewer {
                 self.exit_on_err(el, Err(anyhow!("no images to show")));
             }
             ViewerEvent::Listed(list) => {
+                self.pending_delete = None;
                 self.files.set_list(list);
                 if self.files.len() == 0 && !matches!(self.handler_state, HandlerState::Failed(..))
                 {
@@ -929,7 +982,10 @@ impl ApplicationHandler<ViewerEvent> for Viewer {
             } => {
                 self.on_keyboard(el, event, is_synthetic);
             }
-            WindowEvent::Focused(false) => self.held_navigation = None,
+            WindowEvent::Focused(false) => {
+                self.held_navigation = None;
+                self.take_pending_delete();
+            }
             WindowEvent::ModifiersChanged(mods) => {
                 if self.mods != mods.state() {
                     self.held_navigation = None;
@@ -1037,6 +1093,7 @@ fn main() -> Result<()> {
         key_prefix: None,
         mods: ModifiersState::empty(),
         handler_state: HandlerState::Idle,
+        pending_delete: None,
         notice: None,
         clipboard: None,
         proxy: el.create_proxy(),

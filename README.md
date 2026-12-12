@@ -36,7 +36,7 @@ given as input.
 | Ctrl-m                  | Invert all marks                                     |
 | `c`, `C`                | Copy current or marked filenames to the clipboard    |
 | Ctrl-u                  | Remove all marks                                     |
-| `d`, `D`                | Delete current or marked files                       |
+| `dd`, `DD`              | Delete current or marked files                       |
 | `r`                     | Reload                                               |
 | `b`                     | Toggle the status bar                                |
 | `f`                     | Toggle fullscreen                                    |
@@ -47,6 +47,8 @@ given as input.
 Most keys take a vim-style count typed before them. For example, `5n` goes five
 images forward.
 
+The first `d` or `D` shows what will be deleted. Press the same key again to
+confirm. Escape, another shortcut, or loss of focus cancels the prompt.
 Deletion moves files to the Recycle Bin or Trash when available. Otherwise
 deletion is permanent.
 
