@@ -15,6 +15,7 @@ rust-version = "1.87"
 anyhow = { version = "1.0.104", features = ["std"], default-features = false }
 arboard = { version = "3.6.1", features = ["wayland-data-control"], default-features = false }
 clap = { version = "4.6.7", features = ["std", "derive", "help"], default-features = false }
+dunce = { version = "1.0.5", default-features = false }
 fast_image_resize = { version = "6.1.0", features = ["std"], default-features = false }
 noto-sans-mono-bitmap = { version = "0.4.0", features = ["regular", "size_16", "unicode-basic-latin"], default-features = false }
 png = { version = "0.18.1", default-features = false }

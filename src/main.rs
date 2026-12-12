@@ -191,6 +191,27 @@ fn navigation_step(key: &Key) -> Option<isize> {
     }
 }
 
+fn clipboard_paths(paths: &[PathBuf], full_path: bool) -> Result<Vec<String>> {
+    if full_path {
+        return paths
+            .iter()
+            .map(|path| {
+                dunce::canonicalize(path)
+                    .with_context(|| format!("failed to resolve {}", path.display()))?
+                    .into_os_string()
+                    .into_string()
+                    .map_err(|path| anyhow!("cannot copy {} as text", path.to_string_lossy()))
+            })
+            .collect();
+    }
+
+    Ok(paths
+        .iter()
+        .filter_map(|path| path.file_name())
+        .map(|name| name.to_string_lossy().into_owned())
+        .collect())
+}
+
 struct Viewer {
     args: Args,
     cfg: config::Config,
@@ -689,24 +710,21 @@ impl Viewer {
         Ok(())
     }
 
-    fn copy_filenames(&mut self, marked: bool) -> Result<()> {
+    fn copy_paths(&mut self, marked: bool, full_path: bool) -> Result<()> {
         let paths = if marked {
             self.files.marked()
         } else {
             self.files.current().cloned().into_iter().collect()
         };
-        let names: Vec<_> = paths
-            .iter()
-            .filter_map(|path| path.file_name())
-            .map(|name| name.to_string_lossy())
-            .collect();
-        anyhow::ensure!(!names.is_empty(), "no filenames to copy");
+        let names = clipboard_paths(&paths, full_path)?;
+        let kind = if full_path { "path" } else { "filename" };
+        anyhow::ensure!(!names.is_empty(), "no {kind}s to copy");
         let clipboard = match &mut self.clipboard {
             Some(clipboard) => clipboard,
             slot => slot.insert(arboard::Clipboard::new()?),
         };
         clipboard.set_text(names.join("\n"))?;
-        self.notice = Some(format!("copied {} filename(s)", names.len()));
+        self.notice = Some(format!("copied {} {kind}(s)", names.len()));
         Ok(())
     }
 
@@ -810,8 +828,9 @@ impl Viewer {
             Key::Character("N") => self.files.step_marked(n),
             Key::Character("P") => self.files.step_marked(n.saturating_neg()),
             Key::Character("c" | "C") => {
-                if let Err(err) = self.copy_filenames(key.as_ref() == Key::Character("C")) {
-                    self.notice = Some(format!("clipboard: {err}"));
+                let marked = key.as_ref() == Key::Character("C");
+                if let Err(err) = self.copy_paths(marked, !self.mods.alt_key()) {
+                    self.notice = Some(format!("clipboard: {err:#}"));
                 }
                 return self.request_redraw();
             }
@@ -1118,6 +1137,17 @@ fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_clipboard_paths() {
+        let paths = ["src/../Cargo.toml", "src/../README.md"].map(PathBuf::from);
+        let filenames = ["Cargo.toml", "README.md"];
+        assert_eq!(clipboard_paths(&paths, false).unwrap(), filenames);
+        assert_eq!(
+            clipboard_paths(&paths, true).unwrap(),
+            filenames.map(|name| dunce::canonicalize(name).unwrap().display().to_string())
+        );
+    }
 
     #[test]
     fn test_held_navigation_repeat_timing() {

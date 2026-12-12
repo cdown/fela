@@ -34,7 +34,8 @@ given as input.
 | `m`, `M`                | Mark, unmark                                         |
 | `N`, `P`                | Next and previous marked image                       |
 | Ctrl-m                  | Invert all marks                                     |
-| `c`, `C`                | Copy current or marked filenames to the clipboard    |
+| `c`, `C`                | Copy current or marked canonical paths               |
+| Alt-c, Alt-C            | Copy current or marked filenames                     |
 | Ctrl-u                  | Remove all marks                                     |
 | `dd`, `DD`              | Delete current or marked files                       |
 | `r`                     | Reload                                               |
