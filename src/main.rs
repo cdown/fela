@@ -117,7 +117,8 @@ enum ViewerEvent {
     Listed(Vec<PathBuf>),
     Loaded(loader::LoadResult),
     HandlerDone(key_handler::HandlerOutcome),
-    Deleted {
+    FilesRemoved {
+        action: &'static str,
         gone: Vec<PathBuf>,
         err: Option<anyhow::Error>,
     },
@@ -476,7 +477,55 @@ impl Viewer {
         let proxy = self.proxy.clone();
         std::thread::spawn(move || {
             let (gone, err) = files::delete(paths);
-            let _ = proxy.send_event(ViewerEvent::Deleted { gone, err });
+            let _ = proxy.send_event(ViewerEvent::FilesRemoved {
+                action: "delete",
+                gone,
+                err,
+            });
+        });
+        self.request_redraw();
+    }
+
+    fn file_dialog(&self, title: &str) -> rfd::FileDialog {
+        let dialog = rfd::FileDialog::new().set_title(title);
+        match &self.window {
+            Some(window) => dialog.set_parent(window.as_ref()),
+            None => dialog,
+        }
+    }
+
+    fn on_move_key(&mut self, marked: bool) {
+        let paths = if marked {
+            self.files.marked()
+        } else {
+            self.files.current().cloned().into_iter().collect()
+        };
+        if paths.is_empty() {
+            return;
+        }
+
+        let mut dialog = self.file_dialog("Move to folder");
+        if let Some(start) = files::common_parent(&paths) {
+            dialog = dialog.set_directory(&start);
+            // The Zenity fallback uses the filename option for its starting directory.
+            #[cfg(target_os = "linux")]
+            {
+                dialog = dialog.set_file_name(start.join("").to_string_lossy());
+            }
+        }
+        let Some(folder) = dialog.pick_folder() else {
+            return self.request_redraw();
+        };
+
+        self.handler_state = HandlerState::Running("move");
+        let proxy = self.proxy.clone();
+        std::thread::spawn(move || {
+            let (gone, err) = files::move_to_folder(paths, &folder);
+            let _ = proxy.send_event(ViewerEvent::FilesRemoved {
+                action: "move",
+                gone,
+                err,
+            });
         });
         self.request_redraw();
     }
@@ -760,7 +809,7 @@ impl Viewer {
         }
         let step = navigation_step(&event.logical_key);
         let key = event.logical_key.as_ref();
-        let is_single_press = matches!(key, Key::Character("d" | "D"))
+        let is_single_press = matches!(key, Key::Character("d" | "D" | "y" | "Y"))
             || self.mods.control_key() && key == Key::Character("m");
         if is_single_press && (event.repeat || is_synthetic) {
             return;
@@ -859,6 +908,9 @@ impl Viewer {
             }
             Key::Character(key @ ("d" | "D")) if !self.mods.alt_key() => {
                 return self.on_delete_key(key, pending_delete);
+            }
+            Key::Character(key @ ("y" | "Y")) if !self.mods.alt_key() => {
+                return self.on_move_key(key == "Y");
             }
             Key::Character("r") => {
                 if let Some(path) = self.files.current() {
@@ -1002,7 +1054,9 @@ impl ApplicationHandler<ViewerEvent> for Viewer {
             }
             ViewerEvent::Loaded(loaded) => self.on_loaded(loaded),
             ViewerEvent::HandlerDone(outcome) => self.on_handler_done(el, outcome),
-            ViewerEvent::Deleted { gone, err } => self.on_action_done(el, "delete", &gone, err),
+            ViewerEvent::FilesRemoved { action, gone, err } => {
+                self.on_action_done(el, action, &gone, err);
+            }
         }
     }
 

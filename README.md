@@ -38,6 +38,7 @@ given as input.
 | Alt-c, Alt-C            | Copy current or marked filenames                     |
 | Ctrl-u                  | Remove all marks                                     |
 | `dd`, `DD`              | Delete current or marked files                       |
+| `y`, `Y`                | Move current or marked files to a folder             |
 | `r`                     | Reload                                               |
 | `b`                     | Toggle the status bar                                |
 | `f`                     | Toggle fullscreen                                    |
@@ -51,6 +52,11 @@ images forward.
 The first `d` or `D` shows what will be deleted. Press the same key again to
 delete permanently. Escape, another shortcut, or loss of focus cancels the
 prompt.
+
+The folder picker opens in the current file's folder for `y` and in the
+nearest common parent of the marked files for `Y`. On Linux it uses the
+desktop portal or Zenity. Files with names already present in the destination
+stay where they are.
 
 ## Configuration
 

@@ -1,6 +1,6 @@
-use anyhow::Error;
-use std::collections::HashSet;
-use std::io::ErrorKind;
+use anyhow::{ensure, Context, Error, Result};
+use std::collections::{HashMap, HashSet};
+use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 
 const IMAGE_EXTS: [&str; 4] = ["jpg", "jpeg", "png", "arw"];
@@ -114,6 +114,167 @@ pub fn delete(paths: Vec<PathBuf>) -> (Vec<PathBuf>, Option<Error>) {
     let err = first_err.map(|err| {
         if nr_failed > 1 {
             err.context(format!("{nr_failed} deletions failed"))
+        } else {
+            err
+        }
+    });
+    (gone, err)
+}
+
+fn file_parent(path: &Path) -> &Path {
+    path.parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or(Path::new("."))
+}
+
+pub fn common_parent(paths: &[PathBuf]) -> Option<PathBuf> {
+    let mut seen = HashSet::new();
+    let mut parents = paths
+        .iter()
+        .map(|path| file_parent(path))
+        .filter(|&parent| seen.insert(parent))
+        .map(dunce::canonicalize);
+    let mut common = parents.next()?.ok()?;
+    for parent in parents {
+        let parent = parent.ok()?;
+        while !parent.starts_with(&common) {
+            common = common.parent()?.to_path_buf();
+        }
+    }
+    Some(common)
+}
+
+#[cfg(target_os = "linux")]
+fn rename_noreplace(from: &Path, to: &Path) -> io::Result<()> {
+    use rustix::fs::{renameat_with, RenameFlags, CWD};
+    use rustix::io::Errno;
+
+    match renameat_with(CWD, from, CWD, to, RenameFlags::NOREPLACE) {
+        Err(Errno::INVAL | Errno::NOSYS | Errno::OPNOTSUPP) => {
+            std::fs::hard_link(from, to)?;
+            std::fs::remove_file(from)
+        }
+        result => result.map_err(Into::into),
+    }
+}
+
+#[cfg(all(unix, not(target_os = "linux")))]
+fn rename_noreplace(from: &Path, to: &Path) -> io::Result<()> {
+    std::fs::hard_link(from, to)?;
+    std::fs::remove_file(from)
+}
+
+#[cfg(unix)]
+fn move_file(from: &Path, to: &Path) -> Result<()> {
+    let meta = from.symlink_metadata()?;
+    ensure!(meta.is_file() || meta.is_symlink(), "not a file");
+    match rename_noreplace(from, to) {
+        Err(err) if err.kind() == ErrorKind::CrossesDevices => {}
+        result => return Ok(result?),
+    }
+
+    let tmp = tempfile::tempdir_in(file_parent(to))?;
+    let staged = tmp.path().join("file");
+    if meta.is_symlink() {
+        std::os::unix::fs::symlink(from.read_link()?, &staged)?;
+    } else {
+        std::fs::copy(from, &staged)?;
+        let file = std::fs::File::open(&staged)?;
+        file.set_times(
+            std::fs::FileTimes::new()
+                .set_accessed(meta.accessed()?)
+                .set_modified(meta.modified()?),
+        )?;
+        file.sync_all()?;
+    }
+    rename_noreplace(&staged, to)?;
+    std::fs::remove_file(from).context("copied the file but could not remove the original")
+}
+
+#[cfg(windows)]
+fn move_file(from: &Path, to: &Path) -> Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::{MoveFileExW, MOVEFILE_COPY_ALLOWED};
+
+    let ty = from.symlink_metadata()?.file_type();
+    ensure!(ty.is_file() || ty.is_symlink(), "not a file");
+    let wide = |path: &Path| {
+        path.as_os_str()
+            .encode_wide()
+            .chain([0])
+            .collect::<Vec<_>>()
+    };
+    let (src, dst) = (wide(from), wide(to));
+    let rename = |flags| {
+        // SAFETY: Both paths are NUL-terminated and live through the call.
+        if unsafe { MoveFileExW(src.as_ptr(), dst.as_ptr(), flags) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    };
+    match rename(0) {
+        Err(err) if err.kind() == ErrorKind::CrossesDevices => {}
+        result => return Ok(result?),
+    }
+    rename(MOVEFILE_COPY_ALLOWED)?;
+    // MoveFileExW can succeed after copying even when deleting the source fails.
+    match from.symlink_metadata() {
+        Err(err) if err.kind() == ErrorKind::NotFound => Ok(()),
+        result => {
+            result.context("could not check whether the original was removed")?;
+            anyhow::bail!("copied the file but could not remove the original");
+        }
+    }
+}
+
+pub fn move_to_folder(paths: Vec<PathBuf>, folder: &Path) -> (Vec<PathBuf>, Option<Error>) {
+    let folder = match folder
+        .canonicalize()
+        .with_context(|| format!("failed to resolve {}", folder.display()))
+    {
+        Ok(folder) => folder,
+        Err(err) => return (Vec::new(), Some(err)),
+    };
+    let mut gone = Vec::new();
+    let mut moved = HashSet::new();
+    let mut parents = HashMap::new();
+    let mut first_err = None;
+    let mut nr_failed = 0;
+    for path in &paths {
+        let result = (|| -> Result<bool> {
+            let parent = file_parent(path);
+            let parent = match parents.entry(parent) {
+                std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+                std::collections::hash_map::Entry::Vacant(entry) => {
+                    entry.insert(parent.canonicalize()?)
+                }
+            };
+            if *parent == folder {
+                return Ok(false);
+            }
+            let name = path.file_name().context("missing filename")?;
+            let from = parent.join(name);
+            if !moved.contains(&from) {
+                let to = folder.join(name);
+                move_file(&from, &to)?;
+                moved.insert(from);
+            }
+            Ok(true)
+        })();
+        match result {
+            Ok(true) => gone.push(path.clone()),
+            Ok(false) => {}
+            Err(err) => {
+                let err = err.context(format!("failed to move {}", path.display()));
+                eprintln!("{err:#}");
+                first_err.get_or_insert(err);
+                nr_failed += 1;
+            }
+        }
+    }
+    let err = first_err.map(|err| {
+        if nr_failed > 1 {
+            err.context(format!("{nr_failed} moves failed"))
         } else {
             err
         }
@@ -273,6 +434,7 @@ impl FileList {
         if self.is_listing {
             self.pending_removed.extend_from_slice(paths);
         }
+        let paths: HashSet<_> = paths.iter().collect();
         let nr_kept_before = self.list[..self.cur.min(self.list.len())]
             .iter()
             .filter(|path| !paths.contains(path))
@@ -464,6 +626,45 @@ mod tests {
         assert!(err.is_some());
         assert!(!file.exists());
         std::fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
+    fn test_common_parent() {
+        let paths = ["README.md", "src/../src/main.rs"].map(PathBuf::from);
+        assert_eq!(
+            common_parent(&paths),
+            Some(dunce::canonicalize(".").unwrap())
+        );
+        assert_eq!(
+            common_parent(&paths[1..]),
+            Some(dunce::canonicalize("src").unwrap())
+        );
+        assert_eq!(common_parent(&[]), None);
+    }
+
+    #[test]
+    fn test_move_keeps_collisions_and_continues() {
+        let dir = std::env::temp_dir().join(format!("fela-move-{}", std::process::id()));
+        let src = dir.join("src");
+        let dst = dir.join("dst");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::create_dir_all(&dst).unwrap();
+        let conflict = src.join("same.jpg");
+        let file = src.join("other.jpg");
+        let existing = dst.join("same.jpg");
+        std::fs::write(&conflict, b"source").unwrap();
+        std::fs::write(&existing, b"destination").unwrap();
+        std::fs::write(&file, b"image").unwrap();
+
+        let (gone, err) =
+            move_to_folder(vec![conflict.clone(), file.clone(), existing.clone()], &dst);
+        assert_eq!(gone, std::slice::from_ref(&file));
+        assert!(err.is_some());
+        assert_eq!(std::fs::read(conflict).unwrap(), b"source");
+        assert_eq!(std::fs::read(existing).unwrap(), b"destination");
+        assert_eq!(std::fs::read(dst.join("other.jpg")).unwrap(), b"image");
+        assert!(!file.exists());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
