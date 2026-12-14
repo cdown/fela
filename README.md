@@ -37,6 +37,7 @@ given as input.
 | `c`, `C`                | Copy current or marked canonical paths               |
 | Alt-c, Alt-C            | Copy current or marked filenames                     |
 | Ctrl-u                  | Remove all marks                                     |
+| `i`                     | Import marks from a file                             |
 | `dd`, `DD`              | Delete current or marked files                       |
 | `y`, `Y`                | Move current or marked files to a folder             |
 | `r`                     | Reload                                               |
@@ -57,6 +58,12 @@ The folder picker opens in the current file's folder for `y` and in the
 nearest common parent of the marked files for `Y`. On Linux it uses the
 desktop portal or Zenity. Files with names already present in the destination
 stay where they are.
+
+`i` imports one path per line, in the same format as `fela -o`. Relative paths
+are resolved from fela's working directory. Matching images are added to the
+existing marks. The status bar shows how many images were marked and how many
+paths were ignored because they were outside the image list. Use Tab and
+Shift+Tab to review ignored paths.
 
 ## Configuration
 

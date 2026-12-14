@@ -327,6 +327,10 @@ impl FileList {
         self.list.len()
     }
 
+    pub fn paths(&self) -> &[PathBuf] {
+        &self.list
+    }
+
     pub fn index(&self) -> usize {
         self.cur
     }
@@ -394,6 +398,10 @@ impl FileList {
     pub fn clear_marks(&mut self) {
         self.marked.clear();
         self.mark_unlisted = false;
+    }
+
+    pub fn extend_marks(&mut self, paths: HashSet<PathBuf>) {
+        self.marked.extend(paths);
     }
 
     pub fn invert_marks(&mut self) {

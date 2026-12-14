@@ -27,6 +27,7 @@ mod display;
 mod files;
 mod key_handler;
 mod loader;
+mod marks;
 mod prefetch;
 mod sharpness;
 mod tiff;
@@ -117,6 +118,7 @@ enum ViewerEvent {
     Listed(Vec<PathBuf>),
     Loaded(loader::LoadResult),
     HandlerDone(key_handler::HandlerOutcome),
+    MarksImported(Result<marks::Import>),
     FilesRemoved {
         action: &'static str,
         gone: Vec<PathBuf>,
@@ -130,6 +132,15 @@ enum HandlerState {
     Armed,
     Running(&'static str),
     Failed(&'static str, anyhow::Error),
+}
+
+enum Notice {
+    Text(String),
+    Imported {
+        nr_marked: usize,
+        ignored: Vec<String>,
+        index: usize,
+    },
 }
 
 enum DeleteRequest {
@@ -234,7 +245,8 @@ struct Viewer {
     mods: ModifiersState,
     handler_state: HandlerState,
     pending_delete: Option<DeleteRequest>,
-    notice: Option<String>,
+    pending_import: Option<PathBuf>,
+    notice: Option<Notice>,
     clipboard: Option<arboard::Clipboard>,
     proxy: EventLoopProxy<ViewerEvent>,
     needs_redraw: bool,
@@ -288,6 +300,7 @@ impl Viewer {
     fn bar_height(&self) -> usize {
         if self.is_bar_shown
             || self.pending_delete.is_some()
+            || matches!(self.notice, Some(Notice::Imported { .. }))
             || matches!(self.handler_state, HandlerState::Failed(..))
         {
             bar::HEIGHT
@@ -365,10 +378,26 @@ impl Viewer {
     }
 
     fn status(&self, detail: Option<f64>) -> (String, String) {
+        if let Some(Notice::Imported {
+            nr_marked,
+            ignored,
+            index,
+        }) = &self.notice
+        {
+            let nr_ignored = ignored.len();
+            let left = ignored.get(*index).map_or_else(String::new, |path| {
+                format!("{}/{nr_ignored} {path}", index + 1)
+            });
+            let hint = if nr_ignored > 1 { " [Tab]" } else { "" };
+            return (
+                left,
+                format!("{nr_marked} marked, {nr_ignored} ignored{hint}"),
+            );
+        }
         let cur = self.files.index();
         let left = match (&self.pending_delete, &self.notice, &self.handler_state) {
             (Some(request), _, _) => request.prompt(),
-            (_, Some(notice), _) => notice.clone(),
+            (_, Some(Notice::Text(notice)), _) => notice.clone(),
             (_, _, HandlerState::Armed) => "key handler: press a key, or Escape to abort".into(),
             (_, _, HandlerState::Running(action)) => format!("{action}: running"),
             (_, _, HandlerState::Failed(action, err)) => format!("{action}: {err:#}"),
@@ -492,6 +521,43 @@ impl Viewer {
             Some(window) => dialog.set_parent(window.as_ref()),
             None => dialog,
         }
+    }
+
+    fn on_import_key(&mut self) {
+        let Some(path) = self.file_dialog("Import marks from file").pick_file() else {
+            return self.request_redraw();
+        };
+        self.handler_state = HandlerState::Running("import marks");
+        if self.files.is_listing {
+            self.pending_import = Some(path);
+        } else {
+            self.import_marks(path);
+        }
+        self.request_redraw();
+    }
+
+    fn import_marks(&self, path: PathBuf) {
+        let loaded = self.files.paths().to_vec();
+        let proxy = self.proxy.clone();
+        std::thread::spawn(move || {
+            let _ = proxy.send_event(ViewerEvent::MarksImported(marks::read(&path, &loaded)));
+        });
+    }
+
+    fn on_marks_imported(&mut self, result: Result<marks::Import>) {
+        self.handler_state = match result {
+            Ok(import) => {
+                self.notice = Some(Notice::Imported {
+                    nr_marked: import.marked.len(),
+                    ignored: import.ignored,
+                    index: 0,
+                });
+                self.files.extend_marks(import.marked);
+                HandlerState::Idle
+            }
+            Err(err) => HandlerState::Failed("import marks", err),
+        };
+        self.refresh();
     }
 
     fn on_move_key(&mut self, marked: bool) {
@@ -788,7 +854,7 @@ impl Viewer {
             slot => slot.insert(arboard::Clipboard::new()?),
         };
         clipboard.set_text(names.join("\n"))?;
-        self.notice = Some(format!("copied {} {kind}(s)", names.len()));
+        self.notice = Some(Notice::Text(format!("copied {} {kind}(s)", names.len())));
         Ok(())
     }
 
@@ -809,7 +875,7 @@ impl Viewer {
         }
         let step = navigation_step(&event.logical_key);
         let key = event.logical_key.as_ref();
-        let is_single_press = matches!(key, Key::Character("d" | "D" | "y" | "Y"))
+        let is_single_press = matches!(key, Key::Character("d" | "D" | "i" | "y" | "Y"))
             || self.mods.control_key() && key == Key::Character("m");
         if is_single_press && (event.repeat || is_synthetic) {
             return;
@@ -851,7 +917,18 @@ impl Viewer {
             return;
         }
         let pending_delete = self.take_pending_delete();
-        self.notice = None;
+        if *key == Key::Named(NamedKey::Tab) && !self.mods.control_key() && !self.mods.alt_key() {
+            if let Some(Notice::Imported { ignored, index, .. }) = &mut self.notice {
+                let nr = ignored.len();
+                if nr > 1 {
+                    *index = (*index + if self.mods.shift_key() { nr - 1 } else { 1 }) % nr;
+                    return self.request_redraw();
+                }
+            }
+        }
+        if matches!(self.notice.take(), Some(Notice::Imported { .. })) {
+            self.refresh();
+        }
         match self.handler_state {
             HandlerState::Idle => {}
             HandlerState::Armed => return self.on_handler_key(key),
@@ -882,7 +959,7 @@ impl Viewer {
 
         let navigation = match key.as_ref() {
             Key::Character("q") if self.files.has_marks() => {
-                self.notice = Some("files are marked, press Q to quit".into());
+                self.notice = Some(Notice::Text("files are marked, press Q to quit".into()));
                 return self.request_redraw();
             }
             Key::Character("q" | "Q") => return el.exit(),
@@ -894,7 +971,7 @@ impl Viewer {
             Key::Character("c" | "C") => {
                 let marked = key.as_ref() == Key::Character("C");
                 if let Err(err) = self.copy_paths(marked, !self.mods.alt_key()) {
-                    self.notice = Some(format!("clipboard: {err:#}"));
+                    self.notice = Some(Notice::Text(format!("clipboard: {err:#}")));
                 }
                 return self.request_redraw();
             }
@@ -912,6 +989,7 @@ impl Viewer {
             Key::Character(key @ ("y" | "Y")) if !self.mods.alt_key() => {
                 return self.on_move_key(key == "Y");
             }
+            Key::Character("i") if !self.mods.alt_key() => return self.on_import_key(),
             Key::Character("r") => {
                 if let Some(path) = self.files.current() {
                     self.cache.invalidate(path);
@@ -1050,10 +1128,14 @@ impl ApplicationHandler<ViewerEvent> for Viewer {
                     return;
                 }
                 self.trail.clear();
+                if let Some(path) = self.pending_import.take() {
+                    self.import_marks(path);
+                }
                 self.refresh();
             }
             ViewerEvent::Loaded(loaded) => self.on_loaded(loaded),
             ViewerEvent::HandlerDone(outcome) => self.on_handler_done(el, outcome),
+            ViewerEvent::MarksImported(result) => self.on_marks_imported(result),
             ViewerEvent::FilesRemoved { action, gone, err } => {
                 self.on_action_done(el, action, &gone, err);
             }
@@ -1189,6 +1271,7 @@ fn main() -> Result<()> {
         mods: ModifiersState::empty(),
         handler_state: HandlerState::Idle,
         pending_delete: None,
+        pending_import: None,
         notice: None,
         clipboard: None,
         proxy: el.create_proxy(),
