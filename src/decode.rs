@@ -89,9 +89,10 @@ pub struct FitParams {
 fn orient_jpeg(img: &mut DecodedImage, orientation: u16) {
     if matches!(orientation, 2 | 4 | 5 | 7) {
         for row in img.px.chunks_exact_mut(img.w as usize * 3) {
-            let (left, right) = row.split_at_mut(img.w as usize / 2 * 3);
-            for (left, right) in left.chunks_exact_mut(3).zip(right.rchunks_exact_mut(3)) {
-                left.swap_with_slice(right);
+            let (pixels, _) = row.as_chunks_mut::<3>();
+            let (left, right) = pixels.split_at_mut(pixels.len() / 2);
+            for (left, right) in left.iter_mut().zip(right.iter_mut().rev()) {
+                std::mem::swap(left, right);
             }
         }
     }
@@ -145,12 +146,16 @@ fn decode_png(data: &[u8]) -> Result<DecodedImage> {
     };
     let px = match info.color_type {
         png::ColorType::Rgba => buf
-            .chunks_exact(4)
-            .flat_map(|p| [blend(p[0], p[3]), blend(p[1], p[3]), blend(p[2], p[3])])
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .flat_map(|&[r, g, b, a]| [blend(r, a), blend(g, a), blend(b, a)])
             .collect(),
         png::ColorType::GrayscaleAlpha => buf
-            .chunks_exact(2)
-            .flat_map(|p| [blend(p[0], p[1]); 3])
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .flat_map(|&[g, a]| [blend(g, a); 3])
             .collect(),
         other => bail!("Unexpected PNG colour type {other:?}"),
     };
@@ -225,8 +230,8 @@ fn scale_rows(
         .use_alpha(false);
     fr::Resizer::new().resize(&from, &mut to, &opts)?;
 
-    for (out, p) in out.iter_mut().zip(to.buffer().chunks_exact(3)) {
-        *out = u32::from(p[0]) << 16 | u32::from(p[1]) << 8 | u32::from(p[2]);
+    for (out, &[r, g, b]) in out.iter_mut().zip(to.buffer().as_chunks::<3>().0) {
+        *out = u32::from(r) << 16 | u32::from(g) << 8 | u32::from(b);
     }
     Ok(())
 }
