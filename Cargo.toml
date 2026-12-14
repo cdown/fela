@@ -9,7 +9,7 @@ readme = "README.md"
 keywords = ["image", "viewer", "raw", "arw", "nsxiv"]
 categories = ["multimedia::images"]
 license = "MIT"
-rust-version = "1.87"
+rust-version = "1.88"
 
 [dependencies]
 anyhow = { version = "1.0.104", features = ["std"], default-features = false }
